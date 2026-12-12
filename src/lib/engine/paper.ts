@@ -231,6 +231,81 @@ export function netClosePnl(opts: {
   return { pnl, fees, pnlR: netPnlR(pnl, opts.riskUsd) };
 }
 
+/**
+ * Mark-to-market net PnL ($) and R for an open position (paper or live).
+ * Subtracts open commission and estimated close commission so Net $ matches
+ * what closing at the current price would realize.
+ */
+export function openPositionMark(opts: {
+  side: Side;
+  entry: number;
+  sl: number;
+  origSl?: number | null;
+  qty: number;
+  riskUsd?: number | null;
+  openFee?: number | null;
+  markPrice?: number | null;
+  venueUpl?: number | null;
+}): { pnlUsd: number; pnlR: number } | null {
+  const entry = Number(opts.entry);
+  const qty = Number(opts.qty);
+  if (!(entry > 0) || !(qty > 0) || !Number.isFinite(entry) || !Number.isFinite(qty)) {
+    return null;
+  }
+  const origPx = origStopPx({
+    side: opts.side,
+    entry,
+    sl: Number(opts.sl),
+    origSl: opts.origSl,
+    qty,
+    risk: opts.riskUsd,
+  });
+  const storedRisk = Number(opts.riskUsd);
+  const risk =
+    Number.isFinite(storedRisk) && storedRisk > 0 ? storedRisk : Math.abs(entry - origPx) * qty;
+  const openFee =
+    opts.openFee != null && Number.isFinite(Number(opts.openFee))
+      ? Math.abs(Number(opts.openFee))
+      : (Math.abs(entry * qty) * FEE_BPS) / 10000;
+
+  if (opts.venueUpl != null && Number.isFinite(Number(opts.venueUpl))) {
+    const upl = Number(opts.venueUpl);
+    const mark =
+      opts.markPrice != null && Number.isFinite(Number(opts.markPrice)) && Number(opts.markPrice) > 0
+        ? Number(opts.markPrice)
+        : Math.max(0, entry + (opts.side === "long" ? upl : -upl) / qty);
+    const closeFee = estimatedCloseFee(mark > 0 ? mark : entry, qty);
+    const pnlUsd = upl - openFee - closeFee;
+    const priceR =
+      Math.abs(entry - origPx) > 0
+        ? ((opts.side === "long" ? mark - entry : entry - mark) / Math.abs(entry - origPx))
+        : 0;
+    return { pnlUsd, pnlR: netPnlR(pnlUsd, risk, priceR) };
+  }
+
+  const mark = Number(opts.markPrice);
+  if (Number.isFinite(mark) && mark > 0) {
+    const settled = netClosePnl({
+      side: opts.side,
+      entry,
+      exit: mark,
+      qty,
+      riskUsd: risk,
+      openFee,
+    });
+    const priceR =
+      Math.abs(entry - origPx) > 0
+        ? ((opts.side === "long" ? mark - entry : entry - mark) / Math.abs(entry - origPx))
+        : 0;
+    return {
+      pnlUsd: settled.pnl,
+      pnlR: risk > 0 ? settled.pnlR : priceR,
+    };
+  }
+
+  return null;
+}
+
 export const PAPER_SLIP_BPS = 5;
 
 /** Simulate market-order slippage in bps in the adverse trade direction. */

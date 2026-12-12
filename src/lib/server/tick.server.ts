@@ -3,7 +3,7 @@ import { FALLBACK_UNIVERSE, fetchVenueUniverse, filterByMinCap, minCapUsd, looks
 import { fetchVenueLastPrice } from "@/lib/market/venues";
 import { onlyClosedBars, scanBarClosed } from "@/lib/engine/run";
 import { parseEngineGates, parseSideGates, scanNames, isSideOn } from "@/lib/engine/engine-gates";
-import { applyMarketSlippage, origStopPx, pathExcursion, rebaseStopsFromFill, closeFromVenueTrades, sizePosition, walkPath, netClosePnl, netPnlR, barsAfterFill, liveFillReverted } from "@/lib/engine/paper";
+import { applyMarketSlippage, origStopPx, pathExcursion, rebaseStopsFromFill, closeFromVenueTrades, sizePosition, walkPath, netClosePnl, netPnlR, openPositionMark, barsAfterFill, liveFillReverted } from "@/lib/engine/paper";
 import { capitalPctForLeverage, DEFAULT_CAPITAL_PCT, parseCapitalBase, parseLevSizeTiers } from "@/lib/engine/lev-size";
 import {
   barFillKey,
@@ -161,49 +161,104 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-/** Overlay live venue balance / fill onto the desk payload. Style unchanged. */
+/** Overlay live venue balance, fill, and real-time mark-to-market PnL/R onto the desk payload. */
 export async function overlayLiveSnapshot<
   T extends { mode: string; venue: string; liveEnabled: boolean; equityUsd: number; availableUsd?: number },
 >(settings: T, open: PositionRow[]): Promise<{ settings: T; open: PositionRow[] }> {
   const venue = bookVenue(settings.venue);
-  if (settings.mode !== "live" || venue === "paper") {
-    return { settings: attachAvailable(settings, open), open };
-  }
-  const row = await getSettings().catch(() => null);
-  if (!row || !hasLiveKeys(row, venue)) return { settings: attachAvailable(settings, open), open };
-  const adapter = getAdapter(venue);
-  if (!adapter) return { settings: attachAvailable(settings, open), open };
-  const acc = accountFrom(row, venue);
+  const canLive = settings.mode === "live" && venue !== "paper";
+  const row = canLive ? await getSettings().catch(() => null) : null;
+  const adapter = canLive && row && hasLiveKeys(row, venue) ? getAdapter(venue) : null;
+  const acc = adapter && row ? accountFrom(row, venue) : null;
+
   let next = settings;
-  try {
-    const w = await withTimeout(readVenueWallet(adapter, acc), 5000);
-    if (w) {
-      next = { ...next, equityUsd: w.equity, availableUsd: w.available };
-      await setEquity(w.equity).catch(() => undefined);
-    } else {
+  if (adapter && acc) {
+    try {
+      const w = await withTimeout(readVenueWallet(adapter, acc), 5000);
+      if (w) {
+        next = { ...next, equityUsd: w.equity, availableUsd: w.available };
+        await setEquity(w.equity).catch(() => undefined);
+      } else {
+        next = attachAvailable(next, open);
+      }
+    } catch {
       next = attachAvailable(next, open);
     }
-  } catch {
+  } else {
     next = attachAvailable(next, open);
   }
+
   if (!open.length) return { settings: next, open };
-  try {
-    const vpos = await withTimeout(adapter.fetchPositions(acc), 5000);
-    const mapped = open.map((p) => {
-      const hit = vpos.find((x) => sameCoin(x.symbol, p.symbol) || sameCoin(x.symbol, venueSymbol(venue, p.symbol)));
-      if (!hit) return p;
-      return {
-        ...p,
-        entry: hit.entry > 0 ? hit.entry : p.entry,
-        qty: hit.qty > 0 ? hit.qty : p.qty,
-        leverage: hit.leverage > 0 ? hit.leverage : p.leverage,
-        pnl_usd: Number.isFinite(hit.upl) ? hit.upl : p.pnl_usd,
-      };
-    });
-    return { settings: next, open: mapped };
-  } catch {
-    return { settings: next, open };
+
+  let vpos: Awaited<ReturnType<ExchangeAdapter["fetchPositions"]>> = [];
+  if (adapter && acc) {
+    try {
+      vpos = await withTimeout(adapter.fetchPositions(acc), 5000);
+    } catch {
+      vpos = [];
+    }
   }
+
+  const priceKeys = new Map<string, { sym: string; chartVenue: VenueId }>();
+  const matchedHit = new Map<number, (typeof vpos)[number]>();
+  for (const p of open) {
+    const hit =
+      p.mode === "live" && vpos.length
+        ? vpos.find((x) => sameCoin(x.symbol, p.symbol) || sameCoin(x.symbol, venueSymbol(venue, p.symbol)))
+        : undefined;
+    if (hit) {
+      matchedHit.set(p.id, hit);
+    }
+    if (!hit || !Number.isFinite(hit.upl)) {
+      const chartVenue = p.venue && p.venue !== "paper" ? bookVenue(p.venue) : venue;
+      const k = `${chartVenue}:${p.symbol}`;
+      if (!priceKeys.has(k)) priceKeys.set(k, { sym: p.symbol, chartVenue });
+    }
+  }
+
+  const lastPrices = new Map<string, number>();
+  if (priceKeys.size) {
+    await mapPool([...priceKeys.values()], 6, async ({ sym, chartVenue }) => {
+      try {
+        const px = await withTimeout(fetchVenueLastPrice(chartVenue, sym), 3500);
+        if (Number.isFinite(px) && px > 0) {
+          lastPrices.set(`${chartVenue}:${sym}`, px);
+        }
+      } catch {
+        /* leave unpriced -> falls back to — */
+      }
+    });
+  }
+
+  const mapped = open.map((p) => {
+    const hit = matchedHit.get(p.id);
+    const entry = hit && hit.entry > 0 ? hit.entry : Number(p.entry);
+    const qty = hit && hit.qty > 0 ? hit.qty : Number(p.qty);
+    const leverage = hit && hit.leverage > 0 ? hit.leverage : p.leverage;
+    const chartVenue = p.venue && p.venue !== "paper" ? bookVenue(p.venue) : venue;
+    const markPrice = lastPrices.get(`${chartVenue}:${p.symbol}`);
+    const mark = openPositionMark({
+      side: p.side as "long" | "short",
+      entry,
+      sl: Number(p.sl),
+      origSl: p.orig_sl,
+      qty,
+      riskUsd: p.risk_usd,
+      openFee: p.fees_usd,
+      markPrice,
+      venueUpl: hit && Number.isFinite(hit.upl) ? hit.upl : null,
+    });
+    return {
+      ...p,
+      entry,
+      qty,
+      leverage,
+      pnl_usd: mark ? mark.pnlUsd : hit && Number.isFinite(hit.upl) ? hit.upl : p.pnl_usd,
+      pnl_r: mark ? mark.pnlR : p.pnl_r,
+    };
+  });
+
+  return { settings: next, open: mapped };
 }
 
 async function resolveLiveExit(

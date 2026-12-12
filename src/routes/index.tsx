@@ -30,7 +30,7 @@ function Home() {
   const s = data.settings;
   const lock = resolveLock(data);
   const unlocked = lock.unlocked;
-  useLiveDesk(20000);
+  useLiveDesk(data.open.length ? 10000 : 20000);
   useCronWatchdog({ enabled: unlocked, lastTickAt: s.lastTickAt });
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);

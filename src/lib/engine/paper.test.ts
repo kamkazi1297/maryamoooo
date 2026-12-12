@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { applyMarketSlippage, barsAfterFill, closeFromVenueTrades, liveFillReverted, netClosePnl, PAPER_SLIP_BPS, pathExcursion, rebaseStopsFromFill, sizePosition, walkPath } from "./paper.ts";
+import { applyMarketSlippage, barsAfterFill, closeFromVenueTrades, liveFillReverted, netClosePnl, openPositionMark, PAPER_SLIP_BPS, pathExcursion, rebaseStopsFromFill, sizePosition, walkPath } from "./paper.ts";
 import type { Bar } from "./types.ts";
 
 function bar(i: number, o: Partial<Bar> = {}): Bar {
@@ -317,5 +317,43 @@ describe("netClosePnl — journal writes net dollars after round-trip fees", () 
     assert.equal(Number(settled.fees.toFixed(6)), Number((openFee + closeFee).toFixed(6)));
     assert.equal(Number(settled.pnl.toFixed(6)), Number((10 - openFee - closeFee).toFixed(6)));
     assert.equal(settled.pnlR, settled.pnl / 10);
+  });
+});
+
+describe("openPositionMark — live net PnL and R for open positions", () => {
+  it("computes net PnL and R from mark price for paper open positions", () => {
+    const openFee = (100 * 1 * 4) / 10000;
+    const closeFee = (105 * 1 * 4) / 10000;
+    const mark = openPositionMark({
+      side: "long",
+      entry: 100,
+      sl: 98,
+      qty: 1,
+      riskUsd: 2,
+      openFee,
+      markPrice: 105,
+    });
+    assert.ok(mark);
+    const expected = 5 - openFee - closeFee;
+    assert.equal(Number(mark!.pnlUsd.toFixed(6)), Number(expected.toFixed(6)));
+    assert.equal(Number(mark!.pnlR.toFixed(6)), Number((expected / 2).toFixed(6)));
+  });
+
+  it("computes net PnL and R from venue UPL for live open positions", () => {
+    const openFee = (100 * 2 * 4) / 10000;
+    const closeFee = (99 * 2 * 4) / 10000;
+    const mark = openPositionMark({
+      side: "long",
+      entry: 100,
+      sl: 98,
+      qty: 2,
+      riskUsd: 4,
+      openFee,
+      venueUpl: -2,
+    });
+    assert.ok(mark);
+    const expected = -2 - openFee - closeFee;
+    assert.equal(Number(mark!.pnlUsd.toFixed(6)), Number(expected.toFixed(6)));
+    assert.equal(Number(mark!.pnlR.toFixed(6)), Number((expected / 4).toFixed(6)));
   });
 });

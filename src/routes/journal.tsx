@@ -64,7 +64,7 @@ function Page() {
   const { t, locale } = useLocale();
   const fa = locale === "fa";
   const router = useRouter();
-  useLiveDesk(20000);
+  useLiveDesk(data.open.length ? 10000 : 20000);
 
   const [symbol, setSymbol] = useState("");
   const [indicator, setIndicator] = useState("all");
@@ -644,8 +644,10 @@ function TradeDetail({
   canEdit: boolean;
   onSaved: () => Promise<void>;
 }) {
+  const hasUsd = row.pnl_usd != null && Number.isFinite(Number(row.pnl_usd));
+  const hasR = row.pnl_r != null && Number.isFinite(Number(row.pnl_r));
   const usd = num(row.pnl_usd);
-  const win = row.status !== "closed" ? null : usd > 0;
+  const win = hasUsd ? usd >= 0 : hasR ? num(row.pnl_r) >= 0 : null;
   const [note, setNote] = useState(row.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [noteErr, setNoteErr] = useState<string | null>(null);
@@ -731,14 +733,14 @@ function TradeDetail({
       <div className="flex flex-wrap gap-4 font-mono tabular">
         <div>
           <div className="text-xs text-subtle">R</div>
-          <div className={win === false ? "text-short" : "text-long"}>
-            {row.status === "closed" ? fmtR(num(row.pnl_r)) : "—"}
+          <div className={win === null ? "text-muted" : win ? "text-long" : "text-short"}>
+            {hasR ? fmtR(num(row.pnl_r)) : "—"}
           </div>
         </div>
         <div>
           <div className="text-xs text-subtle">{t.pnl}</div>
-          <div className={win === false ? "text-short" : "text-long"}>
-            {row.status === "closed" ? fmtUsd(usd) : "—"}
+          <div className={win === null ? "text-muted" : win ? "text-long" : "text-short"}>
+            {hasUsd ? fmtUsd(usd) : "—"}
           </div>
         </div>
         <div>

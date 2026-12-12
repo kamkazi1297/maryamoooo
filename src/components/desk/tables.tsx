@@ -76,7 +76,11 @@ export function PositionsTable({
           ) : (
             rows.map((r) => {
               const usd = closedPnlUsd(r);
-              const win = r.status !== "closed" || (usd != null ? usd >= 0 : Number(r.pnl_r) >= 0);
+              const hasR = r.pnl_r != null && Number.isFinite(Number(r.pnl_r));
+              const hasUsd = usd != null;
+              const hasPnl = hasUsd || hasR;
+              const win = hasUsd ? usd >= 0 : hasR ? Number(r.pnl_r) >= 0 : true;
+              const pnlTone = !hasPnl ? "px-3 py-2.5 text-muted" : win ? "px-3 py-2.5 text-long" : "px-3 py-2.5 text-short";
               const active = pickedId === r.id;
               return (
                 <tr
@@ -98,11 +102,11 @@ export function PositionsTable({
                   <td className="px-3 py-2.5 text-short">{fmtPx(Number(r.sl))}</td>
                   <td className="px-3 py-2.5 text-long">{fmtPx(Number(r.tp))}</td>
                   <td className="px-3 py-2.5">{r.leverage}x</td>
-                  <td className={win ? "px-3 py-2.5 text-long" : "px-3 py-2.5 text-short"}>
-                    {r.status === "closed" ? fmtR(Number(r.pnl_r)) : "—"}
+                  <td className={pnlTone}>
+                    {hasR ? fmtR(Number(r.pnl_r)) : "—"}
                   </td>
-                  <td className={win ? "px-3 py-2.5 text-long" : "px-3 py-2.5 text-short"}>
-                    {r.status === "closed" && usd != null ? fmtUsd(usd) : "—"}
+                  <td className={pnlTone}>
+                    {hasUsd ? fmtUsd(usd) : "—"}
                   </td>
                   <td className="px-3 py-2.5 text-muted">{r.status === "closed" ? r.exit_reason || "—" : "—"}</td>
                   <td className="px-3 py-2.5 text-subtle">{timeAgo(r.opened_at, locale)}</td>
