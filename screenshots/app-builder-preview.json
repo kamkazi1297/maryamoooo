@@ -1,0 +1,36 @@
+{
+  "url": "http://127.0.0.1:8080/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "Apex Desk",
+      "hasCanvas": false,
+      "bodyTextLen": 3474,
+      "bodyTextHash": "5aa7c1547429a0521745042deb1af10a05b0e24d7501d83306194ea494d7d89a",
+      "bodyTextPrefix": "A میز اپکس ورود مکانیکی APEX + کویل HALCYON + TREX + KETEX + SHE",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "Apex Desk",
+      "hasCanvas": false,
+      "bodyTextLen": 3352,
+      "bodyTextHash": "8d35a339ce6f920c378c571002cd1862eee1508775bc416bce33fa5c5297e6a6",
+      "bodyTextPrefix": "A میز اپکس EN میز سیگنال‌ها ژورنال آنالیز جهان ارز صرافی‌ها موتو",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-preview.json"
+}
