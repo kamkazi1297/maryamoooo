@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { applyMarketSlippage, barsAfterFill, closeFromVenueTrades, liveFillReverted, netClosePnl, openPositionMark, PAPER_SLIP_BPS, pathExcursion, rebaseStopsFromFill, sizePosition, walkPath } from "./paper.ts";
+import { applyMarketSlippage, barsAfterFill, closeFromVenueTrades, liveFillReverted, MIN_NOTIONAL_USD, netClosePnl, openPositionMark, origStopPx, PAPER_SLIP_BPS, pathExcursion, rebaseStopsFromFill, sizePosition, walkPath } from "./paper.ts";
 import type { Bar } from "./types.ts";
 
 function bar(i: number, o: Partial<Bar> = {}): Bar {
@@ -44,6 +44,18 @@ describe("barsAfterFill — wait for the next closed candle", () => {
     const tf = 5 * 60_000;
     const t0 = Date.UTC(2024, 0, 1);
     assert.equal(barsAfterFill([bar(0)], t0, tf).length, 0);
+  });
+  it("excludes 5m candles that closed before openedAt on delayed HTF fills", () => {
+    const t0 = Date.UTC(2024, 0, 1);
+    const signalBar = bar(0);
+    const closedBeforeOpen = bar(1); // 00:05..00:10
+    const activeAtOpen = bar(2); // 00:10..00:15
+    const afterOpen = bar(3); // 00:15..00:20
+    const openedAt = t0 + 11 * 60_000; // filled at 00:11
+    assert.deepEqual(
+      barsAfterFill([signalBar, closedBeforeOpen, activeAtOpen, afterOpen], t0, 5 * 60_000, openedAt).map((b) => b.time),
+      [activeAtOpen.time, afterOpen.time],
+    );
   });
 });
 
@@ -99,6 +111,40 @@ describe("walkPath — SL/TP across missed ticks", () => {
     assert.equal(hit.hit?.reason, "be");
     assert.equal(hit.hit?.exit, 100);
     assert.equal(hit.hit?.barTime, bars[1]!.time);
+  });
+
+  it("recovers original SL across ticks after BE updates positions.sl to entry so profitable trades do not misclose as SL", () => {
+    const barsTick1: Bar[] = [
+      bar(0, { high: 101, low: 99.2, close: 100.5 }), // early dip below entry, above orig SL 90
+      bar(1, { high: 104, low: 100.1, close: 103.8 }), // triggers +0.35R BE
+    ];
+    const w1 = walkPath({ side: "long", entry: 100, sl: 90, tp: 110, bars: barsTick1, beAtR: 0.35 });
+    assert.equal(w1.beMoved, true);
+    assert.equal(w1.sl, 100);
+    assert.equal(w1.hit, null);
+
+    // Tick 2: desk DB now stores sl = 100, origSl = 90.
+    const slNow = origStopPx({ side: "long", entry: 100, sl: w1.sl, origSl: 90 });
+    const barsTick2: Bar[] = [
+      ...barsTick1,
+      bar(2, { high: 110.5, low: 103, close: 110 }), // reaches TP
+    ];
+    const w2 = walkPath({ side: "long", entry: 100, sl: slNow, tp: 110, bars: barsTick2, beAtR: 0.35 });
+    assert.equal(w2.hit?.reason, "tp");
+    assert.equal(w2.hit?.exit, 110);
+
+    // Also if older bars scrolled off and initialBeMoved=true, pulling back to entry labels "be" not "sl".
+    const w3 = walkPath({
+      side: "long",
+      entry: 100,
+      sl: slNow,
+      tp: 110,
+      bars: [bar(100, { high: 102, low: 99.8, close: 100 })],
+      beAtR: 0.35,
+      initialBeMoved: true,
+    });
+    assert.equal(w3.hit?.reason, "be");
+    assert.equal(w3.hit?.exit, 100);
   });
 });
 
@@ -299,6 +345,29 @@ describe("sizePosition — margin % × coin leverage", () => {
       usedMargin: 10_000,
     });
     assert.equal(sized, null);
+  });
+
+  it("allows $10 accounts while refusing near-zero dust below minimum notional", () => {
+    const tenDollar = sizePosition({
+      equity: 10,
+      capitalPct: 3,
+      entry: 100,
+      sl: 98,
+      leverage: 10, // margin $0.30 * 10 = $3.00 >= $0.25
+    });
+    assert.ok(tenDollar);
+    assert.equal(Number(tenDollar.notional.toFixed(2)), 3);
+
+    const dustLeftover = sizePosition({
+      equity: 10,
+      capitalPct: 15,
+      entry: 100,
+      sl: 98,
+      leverage: 5,
+      usedMargin: 9.96, // free = $0.04 -> margin $0.0398 * 5 = $0.199 < $0.25
+    });
+    assert.equal(dustLeftover, null);
+    assert.equal(MIN_NOTIONAL_USD, 0.25);
   });
 });
 

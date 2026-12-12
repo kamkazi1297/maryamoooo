@@ -672,8 +672,8 @@ function TradeDetail({
       pairs: [
         [t.qty, String(num(row.qty))],
         ["Lev", `${row.leverage}x`],
-        [t.notional, fmtUsd(num(row.notional_usd), 0)],
-        [t.margin, row.margin_usd != null ? fmtUsd(num(row.margin_usd), 0) : "—"],
+        [t.notional, fmtUsd(num(row.notional_usd), Math.abs(num(row.notional_usd)) < 100 ? 2 : 0)],
+        [t.margin, row.margin_usd != null ? fmtUsd(num(row.margin_usd), Math.abs(num(row.margin_usd)) < 100 ? 2 : 0) : "—"],
         [t.risk, fmtUsd(num(row.risk_usd))],
         [t.fees, fmtUsd(num(row.fees_usd))],
       ],
@@ -694,7 +694,7 @@ function TradeDetail({
       pairs: [
         [t.mode, row.mode === "live" ? t.live : t.paper],
         [t.venue, row.venue],
-        [t.equityAtOpen, row.equity_at_open != null ? fmtUsd(num(row.equity_at_open), 0) : "—"],
+        [t.equityAtOpen, row.equity_at_open != null ? fmtUsd(num(row.equity_at_open), Math.abs(num(row.equity_at_open)) < 100 ? 2 : 0) : "—"],
         [t.candle, fmtBarOpen(row.bar_time)],
         [t.openedAt, fmtWhen(row.opened_at, locale)],
         [t.closedAt, fmtWhen(row.closed_at, locale)],

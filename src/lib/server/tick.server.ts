@@ -53,7 +53,6 @@ import {
   rememberOrphanFill,
   releaseTickLock,
   replaceUniverse,
-  setEquity,
   setScanCursor,
   setUniverseVenue,
   snapshotEquity,
@@ -177,7 +176,6 @@ export async function overlayLiveSnapshot<
       const w = await withTimeout(readVenueWallet(adapter, acc), 5000);
       if (w) {
         next = { ...next, equityUsd: w.equity, availableUsd: w.available };
-        await setEquity(w.equity).catch(() => undefined);
       } else {
         next = attachAvailable(next, open);
       }
@@ -597,7 +595,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   }
   await mapPool([...openKeys.values()], 4, async ({ sym, chartVenue }) => {
     try {
-      const bars = await fetchKlinesCached(sym, "5m", 96, chartVenue);
+      const bars = await fetchKlinesCached(sym, "5m", 480, chartVenue);
       lastBars.set(`${chartVenue}:${sym}`, bars);
     } catch {
       /* skip */
@@ -628,7 +626,6 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
         equity = w.equity;
         available = w.available;
         liveBalReady = true;
-        await setEquity(equity);
       }
     } catch {
       liveBalReady = false;
@@ -758,32 +755,33 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     const rawBars = lastBars.get(`${openPosChartVenue(pos)}:${pos.symbol}`);
     if (!rawBars?.length) continue;
     const livePos = Boolean(live && adapter && pos.mode === "live");
-    // Live exits on a finished 5m candle, same wick rule as paper. The forming bar is noise.
-    const bars = livePos ? onlyClosedBars(rawBars, "5m") : rawBars;
+    // Both live and paper exit on finished 5m candles; the forming bar is unclosed noise.
+    const bars = onlyClosedBars(rawBars, "5m");
     if (!bars.length) continue;
     const side = pos.side as "long" | "short";
     const entry = Number(pos.entry);
     const deskSl = Number(pos.sl);
-    let slNow = livePos
-      ? origStopPx({
-          side,
-          entry,
-          sl: deskSl,
-          origSl: pos.orig_sl,
-          qty: pos.qty,
-          risk: pos.risk_usd,
-        })
-      : deskSl;
+    let slNow = origStopPx({
+      side,
+      entry,
+      sl: deskSl,
+      origSl: pos.orig_sl,
+      qty: pos.qty,
+      risk: pos.risk_usd,
+    });
     const tpNow = Number(pos.tp);
     const tf = (pos.timeframe as Timeframe) in TF_MS ? (pos.timeframe as Timeframe) : "5m";
     const tfMs = TF_MS[tf];
     const openedMs = new Date(pos.opened_at).getTime();
     const barTime = Number(pos.bar_time);
     const start = Number.isFinite(barTime) && barTime > 0 ? barTime + tfMs : openedMs;
+    const openFloor = Number.isFinite(openedMs) && openedMs > 0 ? openedMs : undefined;
     const path = Number.isFinite(barTime) && barTime > 0
-      ? barsAfterFill(bars, barTime, tfMs)
-      : bars.filter((b) => b.time >= start - 2000);
+      ? barsAfterFill(bars, barTime, tfMs, openFloor)
+      : bars.filter((b) => b.time >= start - 2000 && (!openFloor || b.time + TF_MS["5m"] > openFloor));
     if (!path.length) continue;
+    const initialBeMoved =
+      Boolean(Number(pos.be_moved)) && path[0]!.time > start + TF_MS["5m"];
     const walked = walkPath({
       side,
       entry,
@@ -791,8 +789,9 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       tp: tpNow,
       bars: path,
       beAtR: trexBeAtR(pos.indicator),
+      initialBeMoved,
     });
-    if (walked.beMoved && Math.abs(walked.sl - slNow) > 1e-12) {
+    if (walked.beMoved && (Math.abs(walked.sl - deskSl) > 1e-12 || !Number(pos.be_moved))) {
       const atEntry = Math.abs(walked.sl - entry) <= 1e-8 * Math.max(1, entry);
       // TREX BE is applied inside walkPath on the closed candle. Do not rest that stop
       // on the venue — one tick back through entry would flatten before the target.
@@ -814,7 +813,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       }
       if (venueOk) {
         try {
-          await updatePositionSl(pos.id, walked.sl);
+          await updatePositionSl(pos.id, walked.sl, { beMoved: true });
           slNow = walked.sl;
         } catch {
           /* keep original stop */
@@ -935,7 +934,6 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
         if (w) {
           equity = w.equity;
           available = w.available;
-          await setEquity(equity);
           walletAfterClose = true;
         }
       } catch {
@@ -1276,7 +1274,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
         available,
         capitalBase,
       });
-      if (!sized) skip = available <= 0 ? "no free capital" : "size failed";
+      if (!sized) skip = available <= 0 ? "no free capital" : "size too small";
       else {
         let orderId: string | undefined;
         let placedLive = false;
@@ -1376,9 +1374,14 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
               sl: s.sl,
               tp: s.tp,
             });
-            liveFillPx = paperFillPx;
-            liveFillSl = rebased.sl;
-            liveFillTp = rebased.tp;
+            const minTpMove = paperFillPx * ((2 * FEE_BPS) / 10_000);
+            if (!(Math.abs(rebased.tp - paperFillPx) > minTpMove)) {
+              skip = "sl too close";
+            } else {
+              liveFillPx = paperFillPx;
+              liveFillSl = rebased.sl;
+              liveFillTp = rebased.tp;
+            }
           }
         }
         if (placedLive && adapter) {
@@ -1623,18 +1626,18 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   }
 
   const freshSettings = await getSettings();
+  let snapshotEqu = Number(freshSettings.equity_usd);
   if (live && adapter && liveBalReady) {
     try {
       const w = await withTimeout(readVenueWallet(adapter, acc), 5000);
       if (w) {
-        await setEquity(w.equity);
-        freshSettings.equity_usd = w.equity;
+        snapshotEqu = w.equity;
       }
     } catch {
       /* snapshot whatever is stored */
     }
   }
-  await snapshotEquity(Number(freshSettings.equity_usd), (await listOpenPositions()).length, freshSettings.mode);
+  await snapshotEquity(snapshotEqu, (await listOpenPositions()).length, freshSettings.mode);
   const ms = Date.now() - t0;
   const heads = slice.slice(0, 8).map((s) => s.base).join(",");
   const note = `${scannedCoins}/${tradeable.length} ${venue} perps · chart ${chartHostLabel(venue)} · ${tfs.join("/")}${scanIncomplete ? " · sweep continues next minute" : " · fresh close"} · ${heads}${slice.length > 8 ? "…" : ""}${liveBlock ? ` · ${liveBlock}` : ""}`;

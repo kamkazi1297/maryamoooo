@@ -343,8 +343,8 @@ function Home() {
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           <Kpi
             label={t.equity}
-            value={fmtUsd(s.equityUsd, 0)}
-            hint={`${t.free} ${fmtUsd(s.availableUsd ?? s.equityUsd, 0)} · ${t.locked} ${fmtUsd(Math.max(0, s.equityUsd - (s.availableUsd ?? s.equityUsd)), 0)}`}
+            value={fmtUsd(s.equityUsd, Math.abs(s.equityUsd) < 100 ? 2 : 0)}
+            hint={`${t.free} ${fmtUsd(s.availableUsd ?? s.equityUsd, Math.abs(s.availableUsd ?? s.equityUsd) < 100 ? 2 : 0)} · ${t.locked} ${fmtUsd(Math.max(0, s.equityUsd - (s.availableUsd ?? s.equityUsd)), Math.abs(s.equityUsd) < 100 ? 2 : 0)}`}
           />
           <Kpi
             label={t.open}
@@ -417,8 +417,8 @@ function Home() {
                 const notional = pile * (capN / 100) * lev;
                 const coin = btc?.base ?? "BTC";
                 return locale === "fa"
-                  ? `۱ تا ۲۰۰. ربات از سقف خود ارز بالاتر نمی‌رود. الان: ${capN}٪ مارجین × ${lev}x روی ${coin} ≈ ${fmtUsd(notional, 0)} حجم · سقف ارز ${venueLev}x`
-                  : `1–200. Never above that coin's venue max. Now: ${capN}% margin × ${lev}x on ${coin} ≈ ${fmtUsd(notional, 0)} notional · venue max ${venueLev}x`;
+                  ? `۱ تا ۲۰۰. ربات از سقف خود ارز بالاتر نمی‌رود. الان: ${capN}٪ مارجین × ${lev}x روی ${coin} ≈ ${fmtUsd(notional, Math.abs(notional) < 100 ? 2 : 0)} حجم · سقف ارز ${venueLev}x`
+                  : `1–200. Never above that coin's venue max. Now: ${capN}% margin × ${lev}x on ${coin} ≈ ${fmtUsd(notional, Math.abs(notional) < 100 ? 2 : 0)} notional · venue max ${venueLev}x`;
               })()}
             </p>
             <div className="mt-2 grid grid-cols-2 gap-2 border-t border-border/60 pt-3">

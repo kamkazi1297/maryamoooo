@@ -1003,8 +1003,16 @@ export async function seedDemoJournal() {
   return { ok: true as const, seeded, skipped: false as const, equity };
 }
 
-export async function updatePositionSl(id: number, sl: number) {
+export async function updatePositionSl(id: number, sl: number, opts?: { beMoved?: boolean }) {
   const sql = await getSql();
+  if (opts?.beMoved) {
+    try {
+      await sql`update positions set sl = ${sl}, be_moved = 1 where id = ${id} and status = 'open'`;
+      return;
+    } catch {
+      /* be_moved column may be missing until migrate */
+    }
+  }
   await sql`update positions set sl = ${sl} where id = ${id} and status = 'open'`;
 }
 

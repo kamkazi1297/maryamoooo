@@ -11,9 +11,10 @@ export function fmtUsd(n: number, digits = 2) {
   const abs = Math.abs(n);
   if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
   if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(abs >= 1e8 ? 1 : 2)}M`;
+  const d = abs > 0 && abs < 1 && digits >= 2 ? Math.max(digits, 4) : digits;
   return `${sign}$${abs.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
+    minimumFractionDigits: d,
+    maximumFractionDigits: d,
   })}`;
 }
 

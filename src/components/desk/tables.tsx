@@ -131,7 +131,10 @@ function skipLabel(reason: string | null, fa: boolean) {
   if (r === "already on venue") return fa ? "روی صرافی باز است" : "already on venue";
   if (r === "leverage over cap") return fa ? "اهرم بالاتر از سقف" : "leverage over cap";
   if (r === "margin over cap") return fa ? "مارجین بالاتر از سقف" : "margin over cap";
-  if (r === "size failed") return fa ? "سایز نشد" : "size failed";
+  if (r === "size failed" || r === "size too small") return fa ? "سایز خیلی کوچک" : r;
+  if (r === "no free capital") return fa ? "موجودی آزاد نیست" : "no free capital";
+  if (r === "sl too close") return fa ? "استاپ خیلی نزدیک" : "sl too close";
+  if (r === "sl already breached") return fa ? "استاپ رد شده" : "sl already breached";
   if (r === "side muted") return fa ? "این سمت خاموش است" : "side muted";
   return r;
 }

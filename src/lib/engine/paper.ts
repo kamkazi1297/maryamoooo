@@ -2,6 +2,7 @@ import { FEE_BPS, type Bar, type Signal, type Side } from "./types.ts";
 import type { CapitalBase } from "./lev-size.ts";
 
 const EPS = 1e-10;
+export const MIN_NOTIONAL_USD = 0.25;
 
 export type PaperFill = {
   side: Side;
@@ -56,6 +57,7 @@ export function sizePosition(opts: {
   const margin = Math.min(want, free * 0.995);
   if (!(margin > 0)) return null;
   const notional = margin * lev;
+  if (!(notional >= MIN_NOTIONAL_USD)) return null;
   const qty = notional / opts.entry;
   if (!(qty > 0)) return null;
   const slDist = Math.abs(opts.entry - opts.sl);
@@ -92,12 +94,23 @@ export function pathExit(side: Side, sl: number, tp: number, bar: Bar): "sl" | "
  * Never the signal bar itself — that would instant-close on the entry candle.
  * Empty means the next candle is still forming; leave the trade open.
  */
-export function barsAfterFill(bars: Bar[], barTime: number, tfMs: number): Bar[] {
+export function barsAfterFill(
+  bars: Bar[],
+  barTime: number,
+  tfMs: number,
+  openedAt?: number | null,
+): Bar[] {
   const t = Number(barTime);
   const ms = Number(tfMs);
   if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(ms) || ms <= 0) return [];
   const start = t + ms;
-  return bars.filter((b) => Number.isFinite(b.time) && b.time >= start - 2000);
+  const openMs = openedAt != null && Number.isFinite(openedAt) && openedAt > 0 ? openedAt : 0;
+  return bars.filter(
+    (b) =>
+      Number.isFinite(b.time) &&
+      b.time >= start - 2000 &&
+      (!openMs || b.time + 5 * 60_000 > openMs),
+  );
 }
 
 export type PathHit = {
@@ -119,10 +132,12 @@ export function walkPath(opts: {
   tp: number;
   bars: Bar[];
   beAtR?: number | null;
+  initialBeMoved?: boolean;
 }): { sl: number; beMoved: boolean; hit: PathHit | null; barsHeld: number } {
-  let sl = opts.sl;
   const origSl = opts.sl;
-  let beMoved = false;
+  const canStartBe = Boolean(opts.initialBeMoved) && Math.abs(opts.entry - origSl) > 0;
+  let sl = canStartBe ? opts.entry : opts.sl;
+  let beMoved = canStartBe;
   let i = 0;
   for (const bar of opts.bars) {
     i += 1;
