@@ -2,7 +2,7 @@ import { ExchangeClient, HttpTransport } from "@nktkas/hyperliquid";
 import { formatPrice, formatSize } from "@nktkas/hyperliquid/utils";
 import { privateKeyToAccount } from "viem/accounts";
 import { defaultMaxLeverage } from "@/lib/market/binance";
-import { coinOf, isTradeableBase, nativeSymbol } from "./meta";
+import { coinOf, isTradeableBase } from "./meta";
 import { capLeverage } from "./lev-cap";
 import type { ExchangeAdapter, ExchangeAccount, ListedMarket, PlaceOrderInput, PlaceOrderResult, ProtectionSnapshot, UpdateStopInput, WalletSnapshot } from "./types";
 
@@ -53,6 +53,19 @@ async function loadMeta() {
   ]);
   metaCache = { at: now, meta, mids };
   return metaCache;
+}
+
+export async function resolveHyperliquidCoin(symbol: string): Promise<string> {
+  const want = coinOf(symbol);
+  if (!want) return symbol;
+  try {
+    const { meta } = await loadMeta();
+    const hit = meta.universe.find((u) => u.name.toUpperCase() === want);
+    if (hit?.name) return hit.name;
+  } catch {
+    /* fall through to uppercase base */
+  }
+  return want;
 }
 
 function assetOf(meta: Meta, symbol: string) {
@@ -339,7 +352,7 @@ export const hyperliquidAdapter: ExchangeAdapter = {
       out.push({
         base,
         symbol: `${base}USDT`,
-        venueSymbol: nativeSymbol("hyperliquid", base),
+        venueSymbol: u.name,
         volume24hUsd: Number(ctxs[i]?.dayNtlVlm ?? 0) || 0,
         maxLeverage: capLeverage(Number(u.maxLeverage ?? 0) || 0),
       });

@@ -109,6 +109,36 @@ async function fromCoinPaprika(minMcap: number): Promise<Asset[]> {
   );
 }
 
+let metaCache: {
+  at: number;
+  map: Map<string, { name: string; marketCapUsd: number; volume24hUsd: number }>;
+} | null = null;
+
+async function fromCoinPaprikaFast(minMcap: number): Promise<Asset[]> {
+  const res = await fetch("https://api.coinpaprika.com/v1/tickers?quotes=USD", {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error("coinpaprika");
+  const rows = (await res.json()) as Array<{
+    symbol: string;
+    name: string;
+    rank?: number;
+    quotes?: { USD?: { market_cap?: number; volume_24h?: number } };
+  }>;
+  if (!Array.isArray(rows)) throw new Error("coinpaprika shape");
+  const ranked = [...rows].sort((a, b) => (a.rank ?? 9999) - (b.rank ?? 9999)).slice(0, 250);
+  return toAssets(
+    ranked.map((r) => ({
+      symbol: r.symbol,
+      name: r.name,
+      marketCap: Number(r.quotes?.USD?.market_cap ?? 0),
+      volume: Number(r.quotes?.USD?.volume_24h ?? 0),
+    })),
+    minMcap,
+  );
+}
+
 /** Names + market caps only — never the tradeable set. The venue book is the source of truth. */
 export async function fetchUniverse(minMcap: number): Promise<Asset[]> {
   for (const src of [fromCoinGecko, fromCoinPaprika]) {
@@ -123,18 +153,28 @@ export async function fetchUniverse(minMcap: number): Promise<Asset[]> {
 }
 
 async function metaByBase(): Promise<Map<string, { name: string; marketCapUsd: number; volume24hUsd: number }>> {
+  const now = Date.now();
+  if (metaCache && now - metaCache.at < 30 * 60_000 && metaCache.map.size > 0) {
+    return metaCache.map;
+  }
   const map = new Map<string, { name: string; marketCapUsd: number; volume24hUsd: number }>();
-  try {
-    const assets = await fetchUniverse(0);
-    for (const a of assets) {
-      map.set(a.base, { name: a.name, marketCapUsd: a.marketCapUsd, volume24hUsd: a.volume24hUsd });
-    }
-  } catch {
-    for (const a of FALLBACK) {
-      map.set(a.base, { name: a.name, marketCapUsd: a.marketCapUsd, volume24hUsd: a.volume24hUsd });
+  for (const src of [fromCoinGecko, fromCoinPaprikaFast]) {
+    try {
+      const assets = await src(0);
+      if (assets.length >= 8) {
+        for (const a of assets) {
+          map.set(a.base, { name: a.name, marketCapUsd: a.marketCapUsd, volume24hUsd: a.volume24hUsd });
+        }
+        metaCache = { at: now, map };
+        return map;
+      }
+    } catch {
+      /* try next metadata source */
     }
   }
-  return map;
+  // Never fall back to the 10-coin emergency caps here: doing so leaves only 10 coins
+  // with cap > 0 and causes filterByMinCap(minMcap > 0) to drop every other listed perp.
+  return metaCache?.map ?? map;
 }
 
 /** Every listed perp on the connected venue. Paper = Aster perps. Cap filter is applied by the caller. */

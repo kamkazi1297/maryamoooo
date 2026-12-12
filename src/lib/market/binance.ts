@@ -40,7 +40,10 @@ function toBar(k: RawKline): Bar {
 async function getJson<T>(url: string): Promise<T> {
   let lastErr: Error | null = null;
   for (let i = 0; i < 3; i++) {
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    const res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(12_000),
+    });
     if (res.status === 429 || res.status === 418) {
       lastErr = new Error(`kline ${res.status}`);
       await new Promise((r) => setTimeout(r, 350 * (i + 1)));

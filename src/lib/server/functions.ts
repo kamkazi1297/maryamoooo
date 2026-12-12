@@ -38,14 +38,12 @@ export const getDesk = createServerFn({ method: "GET" }).handler(async () => {
   const settings = publicSettings(await getSettings(), { unlocked: lock.unlocked });
   const venue = bookVenue(settings.venue);
   let universe = await listUniverse();
-  const bookStale =
-    !universe.length ||
-    !settings.universeVenue ||
-    bookVenue(settings.universeVenue) !== venue ||
-    looksLikeFallbackUniverse(universe);
+  const isFallback = looksLikeFallbackUniverse(universe);
+  const storedVenueMatch = Boolean(settings.universeVenue) && bookVenue(settings.universeVenue) === venue;
+  const bookStale = !universe.length || !storedVenueMatch || isFallback;
   if (bookStale) {
     try {
-      universe = (await refreshUniverse(minCapUsd(settings.minMarketCapUsd), venue, true)).map((a) => ({
+      universe = (await refreshUniverse(minCapUsd(settings.minMarketCapUsd), venue, !isFallback)).map((a) => ({
         symbol: a.symbol,
         base: a.base,
         name: a.name,
@@ -55,16 +53,28 @@ export const getDesk = createServerFn({ method: "GET" }).handler(async () => {
         venue_symbol: a.venueSymbol ?? a.symbol,
       }));
     } catch {
-      if (venue === "paper") {
-        await replaceUniverse(FALLBACK_UNIVERSE);
-        universe = await listUniverse();
-      } else {
-        try {
-          await clearUniverse();
-        } catch {
-          /* keep whatever is stored; the scan path will refuse a mismatched book */
+      const existing = await listUniverse().catch(() => universe);
+      const existingValid = existing.length > 0 && !looksLikeFallbackUniverse(existing);
+      if (existingValid && storedVenueMatch) {
+        universe = existing;
+      } else if (venue === "paper") {
+        if (!existing.length) {
+          await replaceUniverse(FALLBACK_UNIVERSE);
+          universe = await listUniverse();
+        } else {
+          universe = existing;
         }
-        universe = [];
+      } else {
+        if (!storedVenueMatch) {
+          try {
+            await clearUniverse();
+          } catch {
+            /* keep whatever is stored; the scan path will refuse a mismatched book */
+          }
+          universe = [];
+        } else {
+          universe = existing;
+        }
       }
     }
   }

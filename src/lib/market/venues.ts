@@ -1,4 +1,5 @@
 import { type Bar, type KlineTf, type VenueId } from "@/lib/engine/types";
+import { resolveHyperliquidCoin } from "@/lib/exchanges/hyperliquid";
 import { fetchLighterMarkets } from "@/lib/exchanges/lighter";
 import { coinOf, nativeSymbol } from "@/lib/exchanges/meta";
 import { ourbitKlineInterval } from "@/lib/exchanges/ourbit-sign";
@@ -114,9 +115,10 @@ async function fetchOurbitKlines(symbol: string, tf: KlineTf, limit: number): Pr
 
 async function fetchHyperliquidKlines(symbol: string, tf: KlineTf, limit: number): Promise<Bar[]> {
   const { start, end } = klineWindow(tf, Math.min(5000, limit));
+  const coin = await resolveHyperliquidCoin(symbol);
   const rows = await postJson<Array<Parameters<typeof barFromHlCandle>[0]>>("https://api.hyperliquid.xyz/info", {
     type: "candleSnapshot",
-    req: { coin: nativeSymbol("hyperliquid", symbol), interval: tf, startTime: start, endTime: end },
+    req: { coin, interval: tf, startTime: start, endTime: end },
   });
   return sortBars((Array.isArray(rows) ? rows : []).map(barFromHlCandle).filter((b): b is Bar => Boolean(b)), limit);
 }
@@ -166,13 +168,31 @@ export async function fetchVenueKlines(
 export async function fetchVenueLastPrice(venue: VenueId, symbol: string): Promise<number> {
   const base = coinOf(symbol);
   if (venue === "hyperliquid") {
-    const mids = await postJson<Record<string, string>>("https://api.hyperliquid.xyz/info", { type: "allMids" });
-    const n = Number(mids[base] ?? mids[nativeSymbol("hyperliquid", symbol)] ?? NaN);
+    const [mids, coin] = await Promise.all([
+      postJson<Record<string, string>>("https://api.hyperliquid.xyz/info", { type: "allMids" }),
+      resolveHyperliquidCoin(symbol),
+    ]);
+    let raw = mids[coin] ?? mids[base] ?? mids[nativeSymbol("hyperliquid", symbol)];
+    if (raw === undefined) {
+      const hitKey = Object.keys(mids).find((k) => k.toUpperCase() === base);
+      if (hitKey) raw = mids[hitKey];
+    }
+    const n = Number(raw ?? NaN);
     if (Number.isFinite(n)) return n;
   } else if (venue === "lighter") {
     const markets = await fetchLighterMarkets();
     const row = markets.find((m) => m.coin === base);
-    if (row && row.lastPrice > 0) return row.lastPrice;
+    if (row) {
+      try {
+        const json = await getJson<{ trades?: Array<{ price?: string | number }> }>(
+          `https://mainnet.zklighter.elliot.ai/api/v1/recentTrades?market_id=${row.marketIndex}&limit=1`,
+        );
+        const px = Number(json.trades?.[0]?.price ?? NaN);
+        if (Number.isFinite(px) && px > 0) return px;
+      } catch {
+        /* fall back to live Lighter 5m candle below, never 10-minute cached lastPrice */
+      }
+    }
   } else if (venue === "aster") {
     const t = await getJson<{ price: string }>(
       `https://fapi.asterdex.com/fapi/v1/ticker/price?symbol=${nativeSymbol("aster", symbol)}`,

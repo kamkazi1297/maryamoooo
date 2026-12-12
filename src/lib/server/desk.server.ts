@@ -1049,6 +1049,31 @@ export async function logScan(
   }
 }
 
+export async function upsertSkipScanLog(ms: number, note: string, source = "manual", closed = 0) {
+  const sql = await getSql();
+  if (closed > 0) {
+    await logScan(0, 0, 0, closed, ms, note, source);
+    return;
+  }
+  try {
+    const latest = await sql<{ id: number; note: string | null }>`
+      select id, note from scan_log order by ts desc limit 1
+    `;
+    if (latest[0] && latest[0].note === note) {
+      await sql`
+        update scan_log
+        set ts = now(), duration_ms = ${ms}, source = ${source}
+        where id = ${latest[0].id}
+      `;
+      await sql`update desk_settings set last_tick_at = now(), last_tick_source = ${source} where id = 1`;
+      return;
+    }
+  } catch {
+    /* fall through to insert */
+  }
+  await logScan(0, 0, 0, 0, ms, note, source);
+}
+
 export async function setScanCursor(n: number) {
   const sql = await getSql();
   await sql`update desk_settings set scan_cursor = ${n} where id = 1`;

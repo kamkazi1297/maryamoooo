@@ -1,5 +1,5 @@
 import { fetchKlinesCached } from "@/lib/market/klines";
-import { FALLBACK_UNIVERSE, fetchUniverse, fetchVenueUniverse, filterByMinCap, minCapUsd, looksLikeFallbackUniverse } from "@/lib/market/universe";
+import { FALLBACK_UNIVERSE, fetchVenueUniverse, filterByMinCap, minCapUsd, looksLikeFallbackUniverse } from "@/lib/market/universe";
 import { fetchVenueLastPrice } from "@/lib/market/venues";
 import { onlyClosedBars, scanBarClosed } from "@/lib/engine/run";
 import { parseEngineGates, parseSideGates, scanNames, isSideOn } from "@/lib/engine/engine-gates";
@@ -58,6 +58,7 @@ import {
   setUniverseVenue,
   snapshotEquity,
   touchTick,
+  upsertSkipScanLog,
   updatePositionSl,
   markScanProgress,
   type PositionRow,
@@ -87,9 +88,11 @@ export function tickBudgetMs() {
 
 type StampedAsset = Awaited<ReturnType<typeof fetchVenueUniverse>>[number];
 let universeCache: { at: number; venue: VenueId; assets: StampedAsset[] } | null = null;
+let fallbackRetryAt = 0;
 
 export function clearUniverseCache() {
   universeCache = null;
+  fallbackRetryAt = 0;
 }
 
 export function hasLiveKeys(s: SettingsRow, venue: VenueId) {
@@ -356,10 +359,28 @@ export async function refreshUniverse(minMcap: number, venue: VenueId = "paper",
   ) {
     return filterByMinCap(universeCache.assets, floor, (a) => a.marketCapUsd);
   }
+  const existing = await listUniverse().catch(() => []);
+  const stored = await getSettings().catch(() => null);
+  const storedVenue = stored?.universe_venue ? bookVenue(stored.universe_venue) : null;
+  const existingAsAssets = (rows: typeof existing): StampedAsset[] =>
+    rows.map((a) => ({
+      symbol: a.symbol,
+      base: a.base,
+      name: a.name,
+      marketCapUsd: Number(a.market_cap_usd),
+      volume24hUsd: Number(a.volume_24h_usd),
+      maxLeverage: Number(a.max_leverage),
+      venueSymbol: a.venue_symbol ?? a.symbol,
+    }));
+  if (!force && fallbackRetryAt && Date.now() < fallbackRetryAt && existing.length) {
+    return filterByMinCap(existingAsAssets(existing), floor, (a) => a.marketCapUsd);
+  }
+
   let listed: StampedAsset[] = [];
   let listedErr: Error | null = null;
   try {
     listed = await fetchVenueUniverse(book, force);
+    fallbackRetryAt = 0;
   } catch (e) {
     listedErr = e instanceof Error ? e : new Error(`${book} listed markets empty`);
     listed = [];
@@ -368,32 +389,18 @@ export async function refreshUniverse(minMcap: number, venue: VenueId = "paper",
     return filterByMinCap(universeCache.assets, floor, (a) => a.marketCapUsd);
   }
   if (!listed.length) {
-    const existing = await listUniverse().catch(() => []);
-    const stored = await getSettings().catch(() => null);
-    const storedVenue = stored?.universe_venue ? bookVenue(stored.universe_venue) : null;
-    if (existing.length && storedVenue === book) {
-      return filterByMinCap(
-        existing.map((a) => ({
-          symbol: a.symbol,
-          base: a.base,
-          name: a.name,
-          marketCapUsd: Number(a.market_cap_usd),
-          volume24hUsd: Number(a.volume_24h_usd),
-          maxLeverage: Number(a.max_leverage),
-          venueSymbol: a.venue_symbol ?? a.symbol,
-        })),
-        floor,
-        (a) => a.marketCapUsd,
-      );
+    const existingValid = existing.length > 0 && !looksLikeFallbackUniverse(existing);
+    if (existing.length && (storedVenue === book || (book === "paper" && existingValid))) {
+      fallbackRetryAt = Date.now() + 60_000;
+      return filterByMinCap(existingAsAssets(existing), floor, (a) => a.marketCapUsd);
     }
     if (book === "paper") {
-      try {
-        listed = await fetchUniverse(0);
-      } catch {
-        listed = [];
+      fallbackRetryAt = Date.now() + 60_000;
+      if (existing.length) {
+        return filterByMinCap(existingAsAssets(existing), floor, (a) => a.marketCapUsd);
       }
-      if (!listed.length) listed = FALLBACK_UNIVERSE.slice();
-    } else if (!listed.length) {
+      listed = FALLBACK_UNIVERSE.slice();
+    } else {
       throw listedErr ?? new Error(`${book} listed markets empty`);
     }
   }
@@ -408,6 +415,10 @@ export async function refreshUniverse(minMcap: number, venue: VenueId = "paper",
       maxLeverage: a.maxLeverage > 0 ? capLeverage(a.maxLeverage) : await venueMaxLeverage(book, a.symbol),
     })),
   );
+  // Never replace an existing >10-coin universe with the 10-coin emergency list.
+  if (looksLikeFallbackUniverse(stamped) && existing.length && !looksLikeFallbackUniverse(existing)) {
+    return filterByMinCap(existingAsAssets(existing), floor, (a) => a.marketCapUsd);
+  }
   await replaceUniverse(stamped);
   if (looksLikeFallbackUniverse(stamped)) {
     universeCache = null;
@@ -466,7 +477,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   const t0 = opts.t0;
   const settings = await getSettings();
   if (!settings.bot_enabled) {
-    await touchTick(opts.source);
+    await upsertSkipScanLog(Date.now() - t0, "skipped · bot off", opts.source).catch(() => touchTick(opts.source));
     return { ok: true, skipped: true, reason: "bot off", public: publicSettings(await getSettings()) };
   }
 
@@ -480,9 +491,21 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     market_cap_usd: number;
     volume_24h_usd: number;
     max_leverage: number;
+    venue_symbol?: string | null;
   }>;
+  const existingStored = await listUniverse().catch(() => []);
+  const storedVenueOk =
+    Boolean(settings.universe_venue) &&
+    bookVenue(settings.universe_venue) === venue &&
+    existingStored.length > 0 &&
+    !looksLikeFallbackUniverse(existingStored);
   try {
-    const fresh = await refreshUniverse(minMcap, venue, Boolean(opts?.forceUniverse));
+    const refreshPromise = refreshUniverse(minMcap, venue, Boolean(opts?.forceUniverse));
+    // Keep universe refresh from eating the Vercel scan budget when we already have this venue's stored book.
+    const fresh =
+      storedVenueOk && !opts?.forceUniverse
+        ? await withTimeout(refreshPromise, 4_000)
+        : await refreshPromise;
     universe = fresh.map((a) => ({
       symbol: a.symbol,
       base: a.base,
@@ -490,12 +513,13 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       market_cap_usd: a.marketCapUsd,
       volume_24h_usd: a.volume24hUsd,
       max_leverage: a.maxLeverage,
+      venue_symbol: a.venueSymbol ?? a.symbol,
     }));
   } catch {
-    const stored = await getSettings().catch(() => null);
-    const existing = await listUniverse().catch(() => []);
-    if (existing.length && bookVenue(stored?.universe_venue ?? "") === venue) {
-      universe = filterByMinCap(existing, minMcap, (a) => Number(a.market_cap_usd));
+    if (storedVenueOk) {
+      universe = filterByMinCap(existingStored, minMcap, (a) => Number(a.market_cap_usd));
+    } else if (existingStored.length && venue === "paper" && !looksLikeFallbackUniverse(existingStored)) {
+      universe = filterByMinCap(existingStored, minMcap, (a) => Number(a.market_cap_usd));
     } else {
       universe = [];
     }
@@ -507,12 +531,19 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   let signals = 0;
   let scanned = 0;
 
-  const openSyms = [...new Set(open.map((p) => p.symbol))];
+  const openPosChartVenue = (pos: PositionRow): VenueId =>
+    pos.venue && pos.venue !== "paper" ? bookVenue(pos.venue) : venue;
   const lastBars = new Map<string, Awaited<ReturnType<typeof fetchKlinesCached>>>();
-  await mapPool(openSyms, 4, async (sym) => {
+  const openKeys = new Map<string, { sym: string; chartVenue: VenueId }>();
+  for (const pos of open) {
+    const chartVenue = openPosChartVenue(pos);
+    const k = `${chartVenue}:${pos.symbol}`;
+    if (!openKeys.has(k)) openKeys.set(k, { sym: pos.symbol, chartVenue });
+  }
+  await mapPool([...openKeys.values()], 4, async ({ sym, chartVenue }) => {
     try {
-      const bars = await fetchKlinesCached(sym, "5m", 96, venue);
-      lastBars.set(sym, bars);
+      const bars = await fetchKlinesCached(sym, "5m", 96, chartVenue);
+      lastBars.set(`${chartVenue}:${sym}`, bars);
     } catch {
       /* skip */
     }
@@ -669,7 +700,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
         /* next tick retries protection */
       }
     }
-    const rawBars = lastBars.get(pos.symbol);
+    const rawBars = lastBars.get(`${openPosChartVenue(pos)}:${pos.symbol}`);
     if (!rawBars?.length) continue;
     const livePos = Boolean(live && adapter && pos.mode === "live");
     // Live exits on a finished 5m candle, same wick rule as paper. The forming bar is noise.
@@ -890,16 +921,22 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   const engineGates = parseEngineGates(settings.engine_gates);
   const sideGates = parseSideGates(settings.engine_gates);
   if (!tfs.length) {
-    await touchTick(opts.source);
+    const ms = Date.now() - t0;
+    await upsertSkipScanLog(
+      ms,
+      `skipped · waiting for next closed bar · ${venue} (${universe.length} perps)`,
+      opts.source,
+      closed,
+    ).catch(() => touchTick(opts.source));
     return {
       ok: true,
       skipped: true,
       reason: "waiting for next closed bar",
       scanned: 0,
       signals: 0,
-      opened: closed,
+      opened: 0,
       closed,
-      durationMs: Date.now() - t0,
+      durationMs: ms,
       coins: 0,
       universe: universe.length,
       tfs,
@@ -954,15 +991,17 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   };
   const found: Found[] = [];
   const seenSig = new Set<string>();
-  const deadline = t0 + tickBudgetMs();
+  const deadline = Math.max(Date.now() + 2_500, t0 + tickBudgetMs());
   let scannedCoins = 0;
   let tried = 0;
   const lastN = scanLastN(opts.source);
   const finished = new Set<string>();
+  const attempted = new Set<string>();
 
   if (Date.now() + 1_500 < deadline) {
   await mapPool(slice, SCAN_CONCURRENCY, async (asset) => {
     if (Date.now() > deadline) return;
+    attempted.add(asset.symbol);
     tried += 1;
     try {
     const tfsHere = planned.get(asset.symbol) ?? tfs;
@@ -1040,7 +1079,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       if (idx >= 0 && scannedTf.has(work.tf)) work.done[idx] = true;
     }
     } catch {
-      /* timeout/kline throw: leave done=false so the next ping retries this coin */
+      /* timeout/kline throw: handled below if isolated */
     }
   });
   }
@@ -1050,6 +1089,15 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     const done: { "5m"?: number; "15m"?: number; "1h"?: number; "4h"?: number } = {};
     let next = Number(settings.scan_cursor) || 0;
     for (const work of tfWork) {
+      // If at least one coin in this TF succeeded, don't let one bad/empty coin at index 0 wedge prefixCompleted at 0.
+      if (work.done.some(Boolean)) {
+        for (let idx = 0; idx < work.slice.length; idx++) {
+          const sym = work.slice[idx]?.symbol;
+          if (!work.done[idx] && sym && attempted.has(sym) && finished.has(sym)) {
+            work.done[idx] = true;
+          }
+        }
+      }
       const prefix = prefixCompleted(work.done);
       const stepped = nextTfCursor({
         cur: work.cur,
@@ -1332,7 +1380,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
           const fillFees = liveFillPx > 0 ? (liveFillFees || (fillNotional * FEE_BPS) / 10000) : sized.fees;
           const fill = {
             mode: live ? "live" : "paper",
-            venue: live ? venue : "paper",
+            venue,
             symbol: s.symbol,
             timeframe: s.timeframe,
             indicator: s.indicator,
