@@ -1,3 +1,4 @@
+import { isRateLimitError, venueCooldownRemainingMs } from "@/lib/market/cooldown";
 import { fetchKlinesCached } from "@/lib/market/klines";
 import { FALLBACK_UNIVERSE, fetchVenueUniverse, filterByMinCap, minCapUsd, looksLikeFallbackUniverse } from "@/lib/market/universe";
 import { fetchVenueLastPrice } from "@/lib/market/venues";
@@ -26,7 +27,9 @@ import {
   nextTfCursor,
   parseCursors,
   prefixCompleted,
+  safeScanBatch,
   scanLastN,
+  shouldSkipBackupTick,
   type TfCursor,
 } from "@/lib/engine/scan-schedule";
 import { bookVenue, chartHostLabel, getAdapter, resolveMaxLeverage, sameCoin, venueSymbol } from "@/lib/exchanges/registry";
@@ -68,7 +71,8 @@ import { trexBeAtR } from "@/lib/engine/trex";
 
 const SCAN_BARS = 360;
 const MIN_BARS = WARMUP + 12;
-const SCAN_CONCURRENCY = 16;
+const SCAN_CONCURRENCY = 8;
+const TF_FETCH_CONCURRENCY = 3;
 const MAX_BATCH = 250;
 const UNIVERSE_TTL_MS = 30 * 60_000;
 const LOCK_HEARTBEAT_MS = 5_000;
@@ -393,12 +397,6 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
   return out;
 }
 
-function resolveBatch(raw: number, universeLen: number) {
-  if (!universeLen) return 0;
-  if (!Number.isFinite(raw) || raw <= 0) return Math.min(MAX_BATCH, universeLen);
-  return Math.min(MAX_BATCH, universeLen, Math.max(1, Math.round(raw)));
-}
-
 export async function refreshUniverse(minMcap: number, venue: VenueId = "paper", force = false) {
   const floor = minCapUsd(minMcap);
   const book = bookVenue(venue);
@@ -531,6 +529,19 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   if (!settings.bot_enabled) {
     await touchTick(opts.source).catch(() => undefined);
     return { ok: true, skipped: true, reason: "bot off", public: publicSettings(await getSettings()) };
+  }
+  if (shouldSkipBackupTick(opts.source, settings.last_tick_at)) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: "recent tick",
+      scanned: 0,
+      signals: 0,
+      opened: 0,
+      closed: 0,
+      durationMs: Date.now() - t0,
+      public: publicSettings(settings),
+    };
   }
 
   const venue = bookVenue(settings.venue);
@@ -1006,7 +1017,39 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   }
 
   const tradeable = universe;
-  const batch = resolveBatch(opts?.batch ?? Number(settings.scan_batch), tradeable.length);
+  const batch = safeScanBatch(opts?.batch ?? Number(settings.scan_batch), tradeable.length, tfs, venue, MAX_BATCH);
+  const coolingMs = venueCooldownRemainingMs(venue);
+  if (coolingMs > 0 && tradeable.length && batch > 0) {
+    const ms = Date.now() - t0;
+    if (closed > 0) {
+      await logScan(
+        0,
+        0,
+        0,
+        closed,
+        ms,
+        `closed ${closed} on bar · cooldown ${Math.ceil(coolingMs / 1000)}s · ${venue} (${tradeable.length} perps)`,
+        opts.source,
+      ).catch(() => touchTick(opts.source));
+    } else {
+      await touchTick(opts.source).catch(() => undefined);
+    }
+    return {
+      ok: true,
+      skipped: true,
+      reason: "rate limited",
+      retryAfterMs: coolingMs,
+      scanned: 0,
+      signals: 0,
+      opened: 0,
+      closed,
+      durationMs: ms,
+      coins: 0,
+      universe: universe.length,
+      tfs,
+      public: publicSettings(await getSettings()),
+    };
+  }
   const closed5m = latestClosedOpen(TF_MS["5m"], nowMs);
   const cursors = parseCursors(settings.scan_cursors);
   if (!settings.scan_cursors) {
@@ -1057,10 +1100,11 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   const lastN = scanLastN(opts.source);
   const finished = new Set<string>();
   const attempted = new Set<string>();
+  let rateLimited = false;
 
   if (Date.now() + 1_500 < deadline) {
   await mapPool(slice, SCAN_CONCURRENCY, async (asset) => {
-    if (Date.now() > deadline) return;
+    if (Date.now() > deadline || rateLimited || venueCooldownRemainingMs(venue) > 0) return;
     attempted.add(asset.symbol);
     try {
     const tfsHere = planned.get(asset.symbol) ?? tfs;
@@ -1070,23 +1114,29 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       need.add(HTF2_OF[tf]);
     }
     const loaded = new Map<KlineTf, Awaited<ReturnType<typeof fetchKlinesCached>>>();
-    await Promise.all(
-      [...need].map(async (tf) => {
-        const limit = tf === "1d" || tf === "1w" ? 80 : SCAN_BARS;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const bars = await fetchKlinesCached(asset.symbol, tf, limit, venue);
-            if (bars.length) {
-              loaded.set(tf, bars);
-              return;
-            }
-          } catch {
-            /* retry once — empty is not cached */
-          }
-        }
+    await mapPool([...need], TF_FETCH_CONCURRENCY, async (tf) => {
+      if (rateLimited || Date.now() > deadline) {
         loaded.set(tf, []);
-      }),
-    );
+        return;
+      }
+      const limit = tf === "1d" || tf === "1w" ? 80 : SCAN_BARS;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const bars = await fetchKlinesCached(asset.symbol, tf, limit, venue);
+          if (bars.length) {
+            loaded.set(tf, bars);
+            return;
+          }
+        } catch (err) {
+          if (isRateLimitError(err)) {
+            rateLimited = true;
+            throw err;
+          }
+          /* retry once — empty is not cached */
+        }
+      }
+      loaded.set(tf, []);
+    });
     let any = false;
     const scannedTf = new Set<Timeframe>();
     for (const tf of tfsHere) {
@@ -1138,7 +1188,8 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const idx = work.slice.findIndex((a) => a.symbol === asset.symbol);
       if (idx >= 0 && scannedTf.has(work.tf)) work.done[idx] = true;
     }
-    } catch {
+    } catch (err) {
+      if (isRateLimitError(err)) rateLimited = true;
       /* timeout/kline throw: handled below if isolated */
     }
   });
@@ -1646,8 +1697,31 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   }
   await snapshotEquity(snapshotEqu, (await listOpenPositions()).length, freshSettings.mode);
   const ms = Date.now() - t0;
+  if (rateLimited && scanned === 0 && closed === 0 && signals === 0) {
+    await touchTick(opts.source).catch(() => undefined);
+    return {
+      ok: true,
+      skipped: true,
+      reason: "rate limited",
+      retryAfterMs: venueCooldownRemainingMs(venue) || 60_000,
+      scanned: 0,
+      signals: 0,
+      opened: 0,
+      closed: 0,
+      durationMs: ms,
+      coins: 0,
+      universe: universe.length,
+      tfs,
+      public: publicSettings(await getSettings()),
+    };
+  }
   const heads = slice.slice(0, 8).map((s) => s.base).join(",");
-  const note = `${scannedCoins}/${tradeable.length} ${venue} perps · chart ${chartHostLabel(venue)} · ${tfs.join("/")}${scanIncomplete ? " · sweep continues next minute" : " · fresh close"} · ${heads}${slice.length > 8 ? "…" : ""}${liveBlock ? ` · ${liveBlock}` : ""}`;
+  const sweepSuffix = rateLimited
+    ? " · paused on 429"
+    : scanIncomplete
+      ? " · sweep continues next minute"
+      : " · fresh close";
+  const note = `${scannedCoins}/${tradeable.length} ${venue} perps · chart ${chartHostLabel(venue)} · ${tfs.join("/")}${sweepSuffix} · ${heads}${slice.length > 8 ? "…" : ""}${liveBlock ? ` · ${liveBlock}` : ""}`;
   await logScan(scanned, signals, opened, closed, ms, note, opts.source);
 
   return {

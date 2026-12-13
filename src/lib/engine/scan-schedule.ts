@@ -1,4 +1,4 @@
-import { TF_MS, type Timeframe } from "./types.ts";
+import { HTF2_OF, HTF_OF, TF_MS, type KlineTf, type Timeframe, type VenueId } from "./types.ts";
 
 export const SCAN_TFS: Timeframe[] = ["5m", "15m", "1h", "4h"];
 
@@ -145,4 +145,45 @@ export function isFreshSignal(barOpen: number, tf: Timeframe, now: number): bool
 /** Start a new sweep for this TF when its latest closed bar changes. */
 export function shouldResetCursor(epochMs: number, latestClosed: number): boolean {
   return latestClosed > 0 && latestClosed !== epochMs;
+}
+
+/**
+ * Cap per-tick coins by total kline requests needed for `tfs` so a multi-TF
+ * sweep (`5m/15m/1h/4h` = 6 klines/coin) stays safely under exchange weight
+ * limits (Aster 2,400 weight/min ≈ 1,200 kline calls/min).
+ */
+export function safeScanBatch(
+  raw: number,
+  universeLen: number,
+  tfs: readonly Timeframe[],
+  venue: VenueId,
+  maxBatch = 250,
+): number {
+  if (!universeLen) return 0;
+  const need = new Set<KlineTf>(tfs);
+  for (const tf of tfs) {
+    need.add(HTF_OF[tf]);
+    need.add(HTF2_OF[tf]);
+  }
+  const reqsPerCoin = Math.max(1, need.size);
+  const autoReqBudget = venue === "hyperliquid" ? 45 : 420;
+  const hardReqCap = venue === "hyperliquid" ? 60 : 540;
+  const hardCoins = Math.max(8, Math.floor(hardReqCap / reqsPerCoin));
+  if (!Number.isFinite(raw) || raw <= 0) {
+    const autoCoins = Math.max(8, Math.floor(autoReqBudget / reqsPerCoin));
+    return Math.min(maxBatch, universeLen, hardCoins, autoCoins);
+  }
+  return Math.min(maxBatch, universeLen, hardCoins, Math.max(1, Math.round(raw)));
+}
+
+/** Backup cron only runs if primary cron missed (>40s since last tick). */
+export function shouldSkipBackupTick(
+  source: string | undefined,
+  lastTickAt: string | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (source !== "backup" || !lastTickAt) return false;
+  const lastMs = Date.parse(lastTickAt);
+  if (!Number.isFinite(lastMs)) return false;
+  return nowMs - lastMs >= 0 && nowMs - lastMs < 40_000;
 }

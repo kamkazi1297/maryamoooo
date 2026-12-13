@@ -1,4 +1,5 @@
 import type { Bar, KlineTf, Timeframe } from "@/lib/engine/types";
+import { parseRetryAfterMs, RateLimitError } from "./cooldown";
 
 const HOSTS = ["https://fapi.asterdex.com"];
 
@@ -39,14 +40,20 @@ function toBar(k: RawKline): Bar {
 
 async function getJson<T>(url: string): Promise<T> {
   let lastErr: Error | null = null;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     const res = await fetch(url, {
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(12_000),
     });
-    if (res.status === 429 || res.status >= 500) {
+    if (res.status === 429 || res.status === 418) {
+      throw new RateLimitError(`kline ${res.status}`, {
+        status: res.status,
+        retryAfterMs: parseRetryAfterMs(res.headers.get("retry-after"), res.status === 418 ? 180_000 : 60_000),
+      });
+    }
+    if (res.status >= 500) {
       lastErr = new Error(`kline ${res.status}`);
-      await new Promise((r) => setTimeout(r, (i + 1) * 400));
+      if (i === 0) await new Promise((r) => setTimeout(r, 300));
       continue;
     }
     if (!res.ok) throw new Error(`kline ${res.status}`);

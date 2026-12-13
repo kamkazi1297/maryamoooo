@@ -116,6 +116,14 @@ function Home() {
           setErrMsg(locale === "fa" ? "همه موتورها در صفحه موتورها خاموش هستند." : "All engines are turned off on Engines.");
         } else if (res.reason === "bot off") {
           setErrMsg(locale === "fa" ? "ربات خاموش است." : "Bot is turned off.");
+        } else if (res.reason === "rate limited") {
+          const rawMs = "retryAfterMs" in res && typeof res.retryAfterMs === "number" ? res.retryAfterMs : 60_000;
+          const secs = Math.max(5, Math.ceil(rawMs / 1000));
+          setErrMsg(
+            locale === "fa"
+              ? `محدودیت نرخ صرافی فعال است؛ حدود ${secs} ثانیه صبر کن.`
+              : `Exchange rate-limit cooldown active; retry in ~${secs}s.`,
+          );
         }
       }
       await router.invalidate({ sync: true });

@@ -6,6 +6,7 @@ import { ourbitKlineInterval } from "@/lib/exchanges/ourbit-sign";
 import { getAdapter } from "@/lib/exchanges/registry";
 import type { ListedMarket } from "@/lib/exchanges/types";
 import { fetchKlines as fetchPaperKlines, fetchLastPrice as fetchPaperLastPrice } from "./binance";
+import { isRateLimitError, parseRetryAfterMs, RateLimitError } from "./cooldown";
 import {
   barFromBinanceRow,
   barFromHlCandle,
@@ -34,15 +35,21 @@ const LISTED_TTL_MS = 15 * 60_000;
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   let lastErr: Error | null = null;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     const res = await fetch(url, {
       ...init,
       headers: { Accept: "application/json", ...(init?.headers ?? {}) },
       signal: init?.signal ?? AbortSignal.timeout(12_000),
     });
-    if (res.status === 429 || res.status >= 500) {
+    if (res.status === 429 || res.status === 418) {
+      throw new RateLimitError(`market ${res.status}`, {
+        status: res.status,
+        retryAfterMs: parseRetryAfterMs(res.headers.get("retry-after"), res.status === 418 ? 180_000 : 60_000),
+      });
+    }
+    if (res.status >= 500) {
       lastErr = new Error(`market ${res.status}`);
-      await new Promise((r) => setTimeout(r, (i + 1) * 400));
+      if (i === 0) await new Promise((r) => setTimeout(r, 300));
       continue;
     }
     if (!res.ok) throw new Error(`market ${res.status}`);
@@ -145,7 +152,8 @@ async function fetchLighterKlines(symbol: string, tf: KlineTf, limit: number): P
       );
       const bars = sortBars((json.c ?? []).map(barFromLighterCandle).filter((b): b is Bar => Boolean(b)), limit);
       if (bars.length) return bars;
-    } catch {
+    } catch (err) {
+      if (isRateLimitError(err)) throw err;
       /* try next resolution */
     }
   }

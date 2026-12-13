@@ -11,8 +11,10 @@ import {
   nextTfCursor,
   parseCursors,
   prefixCompleted,
+  safeScanBatch,
   scanLastN,
   shouldResetCursor,
+  shouldSkipBackupTick,
 } from "./scan-schedule.ts";
 
 const T5 = TF_MS["5m"];
@@ -160,5 +162,27 @@ describe("interleaveSlices", () => {
       ["x", "y"],
     ]);
     assert.deepEqual(got, ["a", "x", "b", "y", "c"]);
+  });
+});
+
+describe("safeScanBatch / shouldSkipBackupTick", () => {
+  it("keeps 4-TF Aster sweeps safely under the 2400/min weight limit", () => {
+    // 5m-only needs 3 klines/coin (5m, 15m, 1h) -> 140 coins * 3 = 420 calls (~840 weight)
+    assert.equal(safeScanBatch(0, 543, ["5m"], "aster"), 140);
+    // 4-TF sweep needs 6 klines/coin -> 70 coins * 6 = 420 calls (~840 weight, never >2400)
+    assert.equal(safeScanBatch(0, 543, ["5m", "15m", "1h", "4h"], "aster"), 70);
+    // Hard cap prevents manual 250 setting from sending 1500 requests in 1 tick
+    assert.equal(safeScanBatch(250, 543, ["5m", "15m", "1h", "4h"], "aster"), 90);
+    assert.equal(safeScanBatch(40, 543, ["5m", "15m", "1h", "4h"], "aster"), 40);
+  });
+
+  it("skips backup cron if primary cron ran within 40 seconds", () => {
+    const now = Date.UTC(2026, 0, 1, 12, 0, 30);
+    const recent = new Date(now - 20_000).toISOString();
+    const stale = new Date(now - 55_000).toISOString();
+    assert.equal(shouldSkipBackupTick("backup", recent, now), true);
+    assert.equal(shouldSkipBackupTick("backup", stale, now), false);
+    assert.equal(shouldSkipBackupTick("cloudflare", recent, now), false);
+    assert.equal(shouldSkipBackupTick("manual", recent, now), false);
   });
 });
