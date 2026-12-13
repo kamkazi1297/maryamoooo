@@ -108,7 +108,16 @@ function Home() {
     setBusy(true);
     setErrMsg(null);
     try {
-      await tickNow({ data: { forceUniverse: data.universe.length === 0 || data.settings.universeVenue !== data.settings.venue } });
+      const res = await tickNow({
+        data: { forceUniverse: data.universe.length === 0 || data.settings.universeVenue !== data.settings.venue },
+      });
+      if (res && "skipped" in res && res.skipped) {
+        if (res.reason === "all engines off") {
+          setErrMsg(locale === "fa" ? "همه موتورها در صفحه موتورها خاموش هستند." : "All engines are turned off on Engines.");
+        } else if (res.reason === "bot off") {
+          setErrMsg(locale === "fa" ? "ربات خاموش است." : "Bot is turned off.");
+        }
+      }
       await router.invalidate({ sync: true });
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : "scan failed");

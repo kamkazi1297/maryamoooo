@@ -493,7 +493,10 @@ export async function listScanLog(limit = 20) {
     note: string | null;
     source: string | null;
   }>`
-    select ts, scanned, signals, opened, closed, duration_ms, note, source from scan_log order by ts desc limit ${limit}
+    select ts, scanned, signals, opened, closed, duration_ms, note, source
+    from scan_log
+    where not (scanned = 0 and signals = 0 and opened = 0 and closed = 0 and coalesce(note, '') like 'skipped · %')
+    order by ts desc limit ${limit}
   `;
 }
 
@@ -1035,6 +1038,11 @@ export async function snapshotEquity(equity: number, openCount: number, mode: st
 export async function touchTick(source: string) {
   const sql = await getSql();
   await sql`update desk_settings set last_tick_at = now(), last_tick_source = ${source} where id = 1`;
+  try {
+    await sql`delete from scan_log where scanned = 0 and signals = 0 and opened = 0 and closed = 0 and coalesce(note, '') like 'skipped · %'`;
+  } catch {
+    /* best-effort cleanup */
+  }
 }
 
 export async function logScan(
@@ -1048,6 +1056,11 @@ export async function logScan(
   opts?: { touch?: boolean },
 ) {
   const sql = await getSql();
+  try {
+    await sql`delete from scan_log where scanned = 0 and signals = 0 and opened = 0 and closed = 0 and coalesce(note, '') like 'skipped · %'`;
+  } catch {
+    /* best-effort cleanup */
+  }
   await sql`
     insert into scan_log (scanned, signals, opened, closed, duration_ms, note, source)
     values (${scanned}, ${signals}, ${opened}, ${closed}, ${ms}, ${note}, ${source})

@@ -156,6 +156,14 @@ export function scanNames(tf: Timeframe, gates: EngineGates): IndicatorName[] {
   return SCAN_RULE[tf].filter((name) => isEngineOn(gates, name, tf));
 }
 
+export function armedTimeframes(tfs: readonly Timeframe[], gates: EngineGates): Timeframe[] {
+  return tfs.filter((tf) => scanNames(tf, gates).length > 0);
+}
+
+export function hasAnyArmedEngine(gates: EngineGates): boolean {
+  return ENGINE_TFS.some((tf) => scanNames(tf, gates).length > 0);
+}
+
 export function serializeEngineGates(gates: EngineGates, sides: SideGates = {}): string {
   const compact: Record<string, unknown> = {};
   for (const name of ALL_INDICATORS) {

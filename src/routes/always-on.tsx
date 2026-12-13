@@ -334,7 +334,17 @@ DESK_URL = "${deskUrl}"
       </ol>
 
       <div className="mt-6 rounded-lg border border-border bg-surface p-4">
-        <h2 className="text-sm font-medium">Scan log</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-medium">Scan log</h2>
+          <span className="font-mono text-xs text-muted">
+            {fa ? "آخرین تیک کرون:" : "Last cron ping:"}{" "}
+            {data.settings.lastTickAt
+              ? `${timeAgo(data.settings.lastTickAt, locale)} · ${data.settings.lastTickSource || "cron"}`
+              : fa
+                ? "هنوز هیچ"
+                : "none yet"}
+          </span>
+        </div>
         <ul className="mt-3 grid gap-2 text-sm">
           {data.scans.map((c, i) => (
             <li key={i} className="flex flex-wrap justify-between gap-2 border-b border-border/60 py-2 font-mono text-xs">

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  armedTimeframes,
   countArmed,
   countSidesArmed,
+  hasAnyArmedEngine,
   isEngineOn,
   isSideOn,
   parseEngineGates,
@@ -50,6 +52,20 @@ describe("engine gates", () => {
     const off = setAllEngines(false);
     assert.equal(countArmed(off).on, 0);
     assert.deepEqual(scanNames("5m", off), []);
+  });
+
+  it("armedTimeframes drops muted timeframes and restores them immediately when unmuted", () => {
+    const all = ["5m", "15m", "1h", "4h"] as const;
+    const no5m = setEngineCol({}, "5m", false);
+    assert.deepEqual(armedTimeframes(all, no5m), ["15m", "1h", "4h"]);
+    assert.equal(hasAnyArmedEngine(no5m), true);
+
+    const restored = setEngineCol(no5m, "5m", true);
+    assert.deepEqual(armedTimeframes(all, restored), ["5m", "15m", "1h", "4h"]);
+
+    const allOff = setAllEngines(false);
+    assert.deepEqual(armedTimeframes(all, allOff), []);
+    assert.equal(hasAnyArmedEngine(allOff), false);
   });
 
   it("round-trips compact JSON and ignores junk keys", () => {
