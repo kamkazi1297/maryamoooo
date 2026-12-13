@@ -40,15 +40,15 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
       headers: { Accept: "application/json", ...(init?.headers ?? {}) },
       signal: init?.signal ?? AbortSignal.timeout(12_000),
     });
-    if (res.status === 429 || res.status === 418) {
+    if (res.status === 429 || res.status >= 500) {
       lastErr = new Error(`market ${res.status}`);
-      await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+      await new Promise((r) => setTimeout(r, (i + 1) * 400));
       continue;
     }
     if (!res.ok) throw new Error(`market ${res.status}`);
     return res.json() as Promise<T>;
   }
-  throw lastErr ?? new Error("market 429");
+  throw lastErr ?? new Error("market error");
 }
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {

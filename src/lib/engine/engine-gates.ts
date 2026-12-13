@@ -164,6 +164,16 @@ export function hasAnyArmedEngine(gates: EngineGates): boolean {
   return ENGINE_TFS.some((tf) => scanNames(tf, gates).length > 0);
 }
 
+/** Timeframes that gained at least one newly enabled engine compared to the prior gate config. */
+export function newlyArmedTfs(beforeRaw: unknown, afterRaw: unknown): Timeframe[] {
+  const before = parseEngineGates(beforeRaw);
+  const after = parseEngineGates(afterRaw);
+  return ENGINE_TFS.filter((tf) => {
+    const prev = new Set(scanNames(tf, before));
+    return scanNames(tf, after).some((name) => !prev.has(name));
+  });
+}
+
 export function serializeEngineGates(gates: EngineGates, sides: SideGates = {}): string {
   const compact: Record<string, unknown> = {};
   for (const name of ALL_INDICATORS) {

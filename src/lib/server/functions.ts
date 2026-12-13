@@ -22,10 +22,12 @@ import {
   saveTradeNote,
   seedDemoJournal,
   maybeSeedJournal,
+  resetScanDone,
   setScanCursor,
   stats,
 } from "./desk.server";
 import { lockOperator, lockStatus, requireOperator, setOperatorPin, unlockOperator } from "./lock.server";
+import { newlyArmedTfs } from "@/lib/engine/engine-gates";
 import { bookVenue, getAdapter } from "@/lib/exchanges/registry";
 import { stringifyLevSizeTiers } from "@/lib/engine/lev-size";
 import { isTelegramChatId, isTelegramToken, parseTelegramVenues, stringifyTelegramVenues } from "@/lib/telegram";
@@ -220,6 +222,16 @@ export const saveDeskSettings = createServerFn({ method: "POST" })
         (patch.ourbit_api_key && patch.ourbit_api_secret),
     );
     const row = await patchSettings(patch);
+    if (patch.engine_gates !== undefined) {
+      const rearmed = newlyArmedTfs(before.engine_gates, row.engine_gates);
+      if (rearmed.length) {
+        try {
+          await resetScanDone(rearmed);
+        } catch {
+          /* reset is best-effort */
+        }
+      }
+    }
     const venueChanged = Boolean(patch.venue && patch.venue !== before.venue);
     const modeChanged = Boolean(patch.mode && patch.mode !== before.mode);
     const capChanged =

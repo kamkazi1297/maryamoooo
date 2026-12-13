@@ -1105,6 +1105,29 @@ export async function setScanCursor(n: number) {
   }
 }
 
+export async function resetScanDone(tfs: ReadonlyArray<"5m" | "15m" | "1h" | "4h">) {
+  if (!tfs.length) return;
+  const sql = await getSql();
+  const cols = new Set(tfs);
+  if (cols.has("5m")) await sql`update desk_settings set scan_done_5m = 0, scan_cursor = 0 where id = 1`;
+  if (cols.has("15m")) await sql`update desk_settings set scan_done_15m = 0 where id = 1`;
+  if (cols.has("1h")) await sql`update desk_settings set scan_done_1h = 0 where id = 1`;
+  if (cols.has("4h")) await sql`update desk_settings set scan_done_4h = 0 where id = 1`;
+  try {
+    const rows = await sql<{ scan_cursors: string | null }>`select scan_cursors from desk_settings where id = 1`;
+    const raw = rows[0]?.scan_cursors;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") {
+        for (const tf of cols) delete parsed[tf];
+        await sql`update desk_settings set scan_cursors = ${JSON.stringify(parsed)} where id = 1`;
+      }
+    }
+  } catch {
+    /* cursor reset is best-effort */
+  }
+}
+
 export type OrphanFill = {
   venue: string;
   symbol: string;

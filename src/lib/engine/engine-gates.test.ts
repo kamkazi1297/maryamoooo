@@ -7,6 +7,7 @@ import {
   hasAnyArmedEngine,
   isEngineOn,
   isSideOn,
+  newlyArmedTfs,
   parseEngineGates,
   parseSideGates,
   scanNames,
@@ -66,6 +67,16 @@ describe("engine gates", () => {
     const allOff = setAllEngines(false);
     assert.deepEqual(armedTimeframes(all, allOff), []);
     assert.equal(hasAnyArmedEngine(allOff), false);
+  });
+
+  it("newlyArmedTfs detects timeframes where muted engines are re-enabled", () => {
+    const no5m = serializeEngineGates(setEngineCol({}, "5m", false));
+    assert.deepEqual(newlyArmedTfs("{}", no5m), []);
+    assert.deepEqual(newlyArmedTfs(no5m, "{}"), ["5m"]);
+
+    const partial = serializeEngineGates(setEngineGate({}, "APEX1", "15m", false));
+    assert.deepEqual(newlyArmedTfs(partial, "{}"), ["15m"]);
+    assert.deepEqual(newlyArmedTfs("{}", partial), []);
   });
 
   it("round-trips compact JSON and ignores junk keys", () => {

@@ -2,7 +2,7 @@ import { fetchKlinesCached } from "@/lib/market/klines";
 import { FALLBACK_UNIVERSE, fetchVenueUniverse, filterByMinCap, minCapUsd, looksLikeFallbackUniverse } from "@/lib/market/universe";
 import { fetchVenueLastPrice } from "@/lib/market/venues";
 import { onlyClosedBars, scanBarClosed } from "@/lib/engine/run";
-import { parseEngineGates, parseSideGates, scanNames, isSideOn } from "@/lib/engine/engine-gates";
+import { armedTimeframes, hasAnyArmedEngine, parseEngineGates, parseSideGates, scanNames, isSideOn } from "@/lib/engine/engine-gates";
 import { applyMarketSlippage, origStopPx, pathExcursion, rebaseStopsFromFill, closeFromVenueTrades, sizePosition, walkPath, netClosePnl, netPnlR, openPositionMark, barsAfterFill, liveFillReverted } from "@/lib/engine/paper";
 import { capitalPctForLeverage, DEFAULT_CAPITAL_PCT, parseCapitalBase, parseLevSizeTiers } from "@/lib/engine/lev-size";
 import {
@@ -57,7 +57,6 @@ import {
   setUniverseVenue,
   snapshotEquity,
   touchTick,
-  upsertSkipScanLog,
   updatePositionSl,
   markScanProgress,
   type PositionRow,
@@ -530,7 +529,7 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   const t0 = opts.t0;
   const settings = await getSettings();
   if (!settings.bot_enabled) {
-    await upsertSkipScanLog(Date.now() - t0, "skipped · bot off", opts.source).catch(() => touchTick(opts.source));
+    await touchTick(opts.source).catch(() => undefined);
     return { ok: true, skipped: true, reason: "bot off", public: publicSettings(await getSettings()) };
   }
 
@@ -970,21 +969,30 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     "4h": Number(settings.scan_done_4h) || 0,
   };
   const nowMs = Date.now();
-  const tfs = dueTimeframes(nowMs, scanDone, opts.source);
   const engineGates = parseEngineGates(settings.engine_gates);
   const sideGates = parseSideGates(settings.engine_gates);
+  const tfs = armedTimeframes(dueTimeframes(nowMs, scanDone, opts.source), engineGates);
+  const anyArmed = hasAnyArmedEngine(engineGates);
   if (!tfs.length) {
     const ms = Date.now() - t0;
-    await upsertSkipScanLog(
-      ms,
-      `skipped · waiting for next closed bar · ${venue} (${universe.length} perps)`,
-      opts.source,
-      closed,
-    ).catch(() => touchTick(opts.source));
+    const reason = anyArmed ? "waiting for next closed bar" : "all engines off";
+    if (closed > 0) {
+      await logScan(
+        0,
+        0,
+        0,
+        closed,
+        ms,
+        `closed ${closed} on bar · ${reason} · ${venue} (${universe.length} perps)`,
+        opts.source,
+      ).catch(() => touchTick(opts.source));
+    } else {
+      await touchTick(opts.source).catch(() => undefined);
+    }
     return {
       ok: true,
       skipped: true,
-      reason: "waiting for next closed bar",
+      reason,
       scanned: 0,
       signals: 0,
       opened: 0,
@@ -1046,7 +1054,6 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   const seenSig = new Set<string>();
   const deadline = Math.max(Date.now() + 2_500, t0 + tickBudgetMs());
   let scannedCoins = 0;
-  let tried = 0;
   const lastN = scanLastN(opts.source);
   const finished = new Set<string>();
   const attempted = new Set<string>();
@@ -1055,7 +1062,6 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
   await mapPool(slice, SCAN_CONCURRENCY, async (asset) => {
     if (Date.now() > deadline) return;
     attempted.add(asset.symbol);
-    tried += 1;
     try {
     const tfsHere = planned.get(asset.symbol) ?? tfs;
     const need = new Set<KlineTf>(tfsHere);
@@ -1084,6 +1090,8 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
     let any = false;
     const scannedTf = new Set<Timeframe>();
     for (const tf of tfsHere) {
+      const names = scanNames(tf, engineGates);
+      if (!names.length) continue;
       const raw = loaded.get(tf) ?? [];
       const closedBars = onlyClosedBars(raw, tf);
       if (closedBars.length < MIN_BARS) {
@@ -1097,7 +1105,6 @@ async function runTickBody(opts: { forceUniverse?: boolean; batch?: number; sour
       const htf2Closed = onlyClosedBars(loaded.get(htf2Tf) ?? [], htf2Tf);
       scanned += 1;
       any = true;
-      const names = scanNames(tf, engineGates);
       const sigs = scanBarClosed(
         closedBars,
         tf,
